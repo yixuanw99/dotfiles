@@ -1,3 +1,5 @@
+const fs = require("fs");
+const os = require("os");
 const path = require("path");
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -91,6 +93,48 @@ function cleanScreenText(raw) {
   return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
+function resolveFinishedCwd(t) {
+  const candidates = [];
+  if (t && typeof t.title === "string") {
+    const m = t.title.match(/:\s*(~(?:\/[^\r\n]*)?|\/[^\r\n]+)$/);
+    if (m) {
+      let dir = m[1].trim();
+      if (dir === "~") dir = os.homedir();
+      else if (dir.startsWith("~/")) dir = path.join(os.homedir(), dir.slice(2));
+      candidates.push(dir);
+    }
+  }
+  if (t && typeof t.cwd === "string" && t.cwd) {
+    candidates.push(t.cwd);
+  }
+  candidates.push(os.homedir());
+
+  for (const dir of candidates) {
+    try {
+      if (dir && fs.existsSync(dir) && fs.statSync(dir).isDirectory()) {
+        return dir;
+      }
+    } catch {}
+  }
+  return os.homedir();
+}
+
+function detectResumeCommands(screenText) {
+  const text = String(screenText || "");
+  let claudeId = null;
+  let agyId = null;
+  const claudeRe = /claude\s+--resume\s+([A-Za-z0-9_-]+)/g;
+  let m;
+  while ((m = claudeRe.exec(text)) !== null) {
+    claudeId = m[1];
+  }
+  const agyRe = /agy\s+--conversation=([A-Za-z0-9_-]+)/g;
+  while ((m = agyRe.exec(text)) !== null) {
+    agyId = m[1];
+  }
+  return { claudeId, agyId };
+}
+
 module.exports = {
   DAY_MS,
   getStatusState,
@@ -105,4 +149,6 @@ module.exports = {
   escHtml,
   truncText,
   cleanScreenText,
+  resolveFinishedCwd,
+  detectResumeCommands,
 };

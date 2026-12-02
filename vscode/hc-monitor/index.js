@@ -21,17 +21,20 @@ const {
   getUpdatedMs,
   fmtAge,
   urgencyRank,
+  truncText,
   cleanScreenText,
+  resolveFinishedCwd,
+  detectResumeCommands,
 } = require("./utils");
 const { buildTooltip } = require("./tooltip");
 
-function defaultRenderSidebarHtml(nonce, initialItems) {
+function defaultRenderSidebarHtml(nonce, initialState) {
   const tpl = fs.readFileSync(path.join(__dirname, "sidebar.html"), "utf8");
   const css = fs.readFileSync(path.join(__dirname, "sidebar.css"), "utf8");
   const clientJs = fs
     .readFileSync(path.join(__dirname, "sidebar-client.js"), "utf8")
     .replace(/<\/script>/gi, "<\\/script>");
-  const safeInitial = JSON.stringify(initialItems || [])
+  const safeInitial = JSON.stringify(initialState || { items: [], finishedItems: [] })
     .replace(/</g, "\\u003c")
     .replace(/>/g, "\\u003e")
     .replace(/&/g, "\\u0026")
@@ -41,7 +44,7 @@ function defaultRenderSidebarHtml(nonce, initialItems) {
   return tpl
     .replaceAll("{{NONCE}}", nonce)
     .replace("{{CSS}}", css)
-    .replace("{{INITIAL_ITEMS}}", safeInitial)
+    .replace("{{INITIAL_STATE}}", safeInitial)
     .replace("{{CLIENT_JS}}", clientJs);
 }
 
@@ -54,19 +57,12 @@ function start({ vscode, sbh, renderSidebarHtml = defaultRenderSidebarHtml }) {
   const localHc = path.join(os.homedir(), ".local", "bin", "hc");
   const hcBin = fs.existsSync(localHc) ? localHc : "hc";
 
-  // Focused status bar pills side-by-side (clicking any opens Sidebar)
+  // Compact status bar pills (clicking any opens Sidebar)
   const alertItem = vscode.window.createStatusBarItem(
     vscode.StatusBarAlignment.Right,
-    903
+    901
   );
   alertItem.command = CMD_SIDEBAR;
-
-  const activeItem = vscode.window.createStatusBarItem(
-    vscode.StatusBarAlignment.Right,
-    902
-  );
-  activeItem.command = CMD_SIDEBAR;
-  activeItem.color = "#7cc4ff";
 
   const baseItem = vscode.window.createStatusBarItem(
     vscode.StatusBarAlignment.Right,
@@ -77,8 +73,11 @@ function start({ vscode, sbh, renderSidebarHtml = defaultRenderSidebarHtml }) {
   baseItem.tooltip = "Connecting to hc events...";
   baseItem.show();
 
-  const terminals = new Map(); // address -> Terminal
+  const terminals = new Map(); // address -> live Terminal
+  const finishedMap = new Map(); // address -> finished Terminal
   const prevState = new Map(); // address -> previous status.state
+  const closedAddrs = new Set(); // addresses that have finished/removed until recreated
+  const attachedTerminals = new Map(); // address -> vscode.Terminal
   let prefs = { focus: [], order: [] };
 
   let evProc = null;
@@ -167,9 +166,40 @@ function start({ vscode, sbh, renderSidebarHtml = defaultRenderSidebarHtml }) {
     });
   }
 
+  function buildFinishedViewModels() {
+    return Array.from(finishedMap.values())
+      .sort((a, b) => {
+        const ta = a.finished_ms || a.status_ms || a.created_ms || 0;
+        const tb = b.finished_ms || b.status_ms || b.created_ms || 0;
+        return tb - ta;
+      })
+      .slice(0, 20)
+      .map((t) => {
+        const ts = t.finished_ms || t.status_ms || t.created_ms || Date.now();
+        const cwd = resolveFinishedCwd(t);
+        return {
+          address: t.address,
+          name: displayName(t),
+          folder: path.basename(cwd) || shortFolder(t),
+          age: fmtAge(ts),
+          exitCode: t.exit_code ?? null,
+          reason: t.reason || "exited",
+        };
+      });
+  }
+
+  function buildInitialState() {
+    return {
+      items: buildViewModels(),
+      finishedItems: buildFinishedViewModels(),
+    };
+  }
+
   function syncSidebar() {
     if (!sidebarOpen || stopped) return;
-    sidebar.postMessage({ type: "state", items: buildViewModels() }).catch(() => {});
+    sidebar
+      .postMessage({ type: "state", ...buildInitialState() })
+      .catch(() => {});
   }
 
   function render() {
@@ -184,7 +214,7 @@ function start({ vscode, sbh, renderSidebarHtml = defaultRenderSidebarHtml }) {
       const first = alerts[0];
       const st = getStatusState(first).toUpperCase();
       const extra = alerts.length > 1 ? ` +${alerts.length - 1}` : "";
-      alertItem.text = `$(alert) ${displayName(first)} ${st} ${fmtAge(getUpdatedMs(first))}${extra}`;
+      alertItem.text = `$(alert) ${truncText(displayName(first), 14)} ${st} ${fmtAge(getUpdatedMs(first))}${extra}`;
       alertItem.backgroundColor = new vscode.ThemeColor(
         errored.length > 0
           ? "statusBarItem.errorBackground"
@@ -197,48 +227,132 @@ function start({ vscode, sbh, renderSidebarHtml = defaultRenderSidebarHtml }) {
     }
 
     if (working.length > 0) {
-      const shown = working.slice(0, 2).map((t) => {
-        const p = getProgress(t);
-        const tag = p !== null ? `${p}%` : fmtAge(getUpdatedMs(t));
-        const fld = shortFolder(t);
-        const label =
-          fld && fld !== displayName(t) ? `${displayName(t)}(${fld})` : displayName(t);
-        return `${label} ${tag}`;
-      });
-      const extra = working.length > 2 ? ` +${working.length - 2}` : "";
-      activeItem.text = `$(sync~spin) ${shown.join(", ")}${extra}`;
-      activeItem.tooltip = tooltip;
-      activeItem.show();
+      const first = working[0];
+      const p = getProgress(first);
+      const tag = p !== null ? `${p}%` : fmtAge(getUpdatedMs(first));
+      const extra = working.length > 1 ? ` +${working.length - 1}` : "";
+      baseItem.text = `$(sync~spin) ${truncText(displayName(first), 14)} ${tag}${extra}`;
+      baseItem.color = "#7cc4ff";
+      baseItem.tooltip = tooltip;
+      baseItem.show();
+    } else if (alerts.length > 0) {
+      baseItem.hide();
     } else {
-      activeItem.hide();
-    }
-
-    const rest = live.length - alerts.length - working.length;
-    if (alerts.length === 0 && working.length === 0) {
       baseItem.text = `$(terminal) HC: ${live.length} done`;
-    } else if (rest > 0) {
-      baseItem.text = `${rest}D`;
-    } else {
-      baseItem.text = `$(terminal) ${live.length}`;
+      baseItem.color = undefined;
+      baseItem.tooltip = tooltip;
+      baseItem.show();
     }
-    baseItem.tooltip = tooltip;
-    baseItem.show();
 
     syncSidebar();
   }
 
+  function findOpenAttachTerminal(addr) {
+    const tracked = attachedTerminals.get(addr);
+    const liveList = vscode.window.terminals || [];
+    if (tracked && tracked.exitStatus === undefined && liveList.includes(tracked)) {
+      return tracked;
+    }
+    const suffix = `(${addr})`;
+    const found = liveList.find(
+      (term) =>
+        term.exitStatus === undefined &&
+        typeof term.name === "string" &&
+        term.name.startsWith("hc: ") &&
+        term.name.endsWith(suffix)
+    );
+    if (found) {
+      attachedTerminals.set(addr, found);
+      return found;
+    }
+    attachedTerminals.delete(addr);
+    return null;
+  }
+
   function attachTerminal(addr) {
+    const existing = findOpenAttachTerminal(addr);
+    if (existing) {
+      existing.show(false);
+      return;
+    }
     const t = terminals.get(addr);
     const label = t ? `${displayName(t)} (${addr})` : addr;
-    const term = vscode.window.createTerminal({ name: `hc: ${label}` });
-    term.show();
-    term.sendText(`${hcBin} attach ${addr}`);
+    const term = vscode.window.createTerminal({
+      name: `hc: ${label}`,
+      shellPath: hcBin,
+      shellArgs: ["attach", addr],
+    });
+    attachedTerminals.set(addr, term);
+    term.show(false);
+  }
+
+  async function reopenFinished(addr) {
+    const t = finishedMap.get(addr);
+    if (!t) return;
+    const cwd = resolveFinishedCwd(t);
+    const shortDir = path.basename(cwd) || cwd;
+    const raw = await runHc(["read", "--lines", "25", addr], 5000).catch(() => "");
+    const { claudeId, agyId } = detectResumeCommands(raw);
+
+    const picks = [];
+    if (claudeId) {
+      picks.push({
+        label: `$(history) Resume Claude (${claudeId.slice(0, 8)}…)`,
+        description: shortDir,
+        detail: `claude --resume ${claudeId}`,
+        argv: ["claude", "--resume", claudeId],
+      });
+    }
+    if (agyId) {
+      picks.push({
+        label: `$(history) Resume Agy (${agyId.slice(0, 8)}…)`,
+        description: shortDir,
+        detail: `agy --conversation=${agyId}`,
+        argv: ["agy", `--conversation=${agyId}`],
+      });
+    }
+    picks.push({
+      label: `$(terminal) Reopen shell in ${shortDir}`,
+      description: cwd,
+      argv: [],
+    });
+
+    const choice = await vscode.window.showQuickPick(picks, {
+      placeHolder: `Reopen finished terminal: ${displayName(t)} (${addr})`,
+    });
+    if (!choice) return;
+
+    const args = ["run", "--bg", "--keep", "--json", "--cwd", cwd];
+    const candidateName = typeof t.name === "string" ? t.name.trim() : "";
+    const liveNameTaken = Array.from(terminals.values()).some(
+      (x) => x.name === candidateName
+    );
+    if (candidateName && /^[a-zA-Z0-9_-]{1,32}$/.test(candidateName) && !liveNameTaken) {
+      args.push("--name", candidateName);
+    }
+    if (choice.argv.length > 0) {
+      args.push("--", ...choice.argv);
+    }
+
+    try {
+      const out = await runHc(args, 10000);
+      const created = JSON.parse(out);
+      if (created && created.address) {
+        closedAddrs.delete(created.address);
+        terminals.set(created.address, created);
+        prevState.set(created.address, getStatusState(created));
+        render();
+        attachTerminal(created.address);
+      }
+    } catch (e) {
+      vscode.window.showErrorMessage(`Reopen failed: ${e.message}`);
+    }
   }
 
   async function openSidebarDashboard() {
     const nonce = Math.random().toString(36).slice(2);
     await sidebar.open({
-      html: renderSidebarHtml(nonce, buildViewModels()),
+      html: renderSidebarHtml(nonce, buildInitialState()),
       focus: true,
       onClose: (reason) => {
         if (reason !== "replaced") {
@@ -287,25 +401,51 @@ function start({ vscode, sbh, renderSidebarHtml = defaultRenderSidebarHtml }) {
   }
 
   function applySnapshot(list) {
-    const nextAddrs = new Set();
+    const nextLive = new Set();
+    const nextFinished = new Set();
     for (const t of list) {
-      nextAddrs.add(t.address);
-      terminals.set(t.address, t);
-      prevState.set(t.address, getStatusState(t));
+      if (t.state === "live") {
+        nextLive.add(t.address);
+        closedAddrs.delete(t.address);
+        finishedMap.delete(t.address);
+        terminals.set(t.address, t);
+        prevState.set(t.address, getStatusState(t));
+      } else {
+        nextFinished.add(t.address);
+        closedAddrs.add(t.address);
+        terminals.delete(t.address);
+        prevState.delete(t.address);
+        finishedMap.set(t.address, t);
+      }
     }
     for (const addr of Array.from(terminals.keys())) {
-      if (!nextAddrs.has(addr)) {
+      if (!nextLive.has(addr)) {
         terminals.delete(addr);
         prevState.delete(addr);
+      }
+    }
+    for (const addr of Array.from(finishedMap.keys())) {
+      if (!nextFinished.has(addr)) {
+        finishedMap.delete(addr);
       }
     }
     render();
   }
 
   async function syncSingleTerminal(addr, notifyOnChange) {
+    if (closedAddrs.has(addr)) return;
     try {
       const out = await runHc(["get", addr, "--json"]);
+      if (closedAddrs.has(addr)) return;
       const full = JSON.parse(out);
+      if (full.state !== "live") {
+        closedAddrs.add(addr);
+        terminals.delete(addr);
+        prevState.delete(addr);
+        finishedMap.set(addr, full);
+        render();
+        return;
+      }
       const oldSt = prevState.get(addr) ?? null;
       const newSt = getStatusState(full);
       terminals.set(addr, full);
@@ -341,28 +481,40 @@ function start({ vscode, sbh, renderSidebarHtml = defaultRenderSidebarHtml }) {
     if (!addr) return;
 
     if (type === "created" && data) {
+      closedAddrs.delete(addr);
+      finishedMap.delete(addr);
       terminals.set(addr, data);
       prevState.set(addr, getStatusState(data));
       render();
     } else if (type === "removed") {
+      closedAddrs.add(addr);
       terminals.delete(addr);
       prevState.delete(addr);
+      finishedMap.delete(addr);
       render();
     } else if (type === "finished") {
-      const existing = terminals.get(addr);
-      if (existing) {
-        existing.state = "finished";
-        if (data) Object.assign(existing, data);
-      }
+      closedAddrs.add(addr);
+      const prev = terminals.get(addr);
+      terminals.delete(addr);
+      prevState.delete(addr);
+      const merged = Object.assign({}, prev || { address: addr }, data || {}, {
+        address: addr,
+        state: "finished",
+      });
+      if (!merged.finished_ms) merged.finished_ms = Date.now();
+      finishedMap.set(addr, merged);
       render();
     } else if (type === "status") {
       syncSingleTerminal(addr, true);
+    } else if (type === "restarted") {
+      closedAddrs.delete(addr);
+      finishedMap.delete(addr);
+      syncSingleTerminal(addr, false);
     } else if (
       type === "foreground" ||
       type === "title" ||
       type === "labels" ||
       type === "turn" ||
-      type === "restarted" ||
       type === "lost"
     ) {
       syncSingleTerminal(addr, false);
@@ -386,7 +538,7 @@ function start({ vscode, sbh, renderSidebarHtml = defaultRenderSidebarHtml }) {
       evProc = null;
       if (stopped) return;
       alertItem.hide();
-      activeItem.hide();
+      baseItem.color = undefined;
       baseItem.text = "$(warning) HC: reconnecting...";
       baseItem.show();
       reconnectTimer = setTimeout(startEventsStream, 2000);
@@ -406,18 +558,33 @@ function start({ vscode, sbh, renderSidebarHtml = defaultRenderSidebarHtml }) {
       syncSidebar();
     } else if (msg.type === "refresh") {
       try {
-        const out = await runHc(["ls", "--json"]);
+        const out = await runHc(["ls", "--all", "--json"]);
         const parsed = JSON.parse(out);
         if (Array.isArray(parsed.terminals)) {
-          const liveAddrs = new Set(
-            parsed.terminals
-              .filter((t) => t.state === "live")
-              .map((t) => t.address)
-          );
+          const liveAddrs = new Set();
+          const finAddrs = new Set();
+          for (const t of parsed.terminals) {
+            if (t.state === "live") {
+              liveAddrs.add(t.address);
+              closedAddrs.delete(t.address);
+              finishedMap.delete(t.address);
+            } else {
+              finAddrs.add(t.address);
+              closedAddrs.add(t.address);
+              if (!finishedMap.has(t.address)) {
+                finishedMap.set(t.address, t);
+              }
+            }
+          }
           for (const addr of Array.from(terminals.keys())) {
             if (!liveAddrs.has(addr)) {
               terminals.delete(addr);
               prevState.delete(addr);
+            }
+          }
+          for (const addr of Array.from(finishedMap.keys())) {
+            if (!finAddrs.has(addr)) {
+              finishedMap.delete(addr);
             }
           }
           await Promise.all(
@@ -445,11 +612,24 @@ function start({ vscode, sbh, renderSidebarHtml = defaultRenderSidebarHtml }) {
       }
     } else if (msg.type === "attach" && msg.address) {
       attachTerminal(msg.address);
+    } else if (msg.type === "reopenFinished" && msg.address) {
+      await reopenFinished(msg.address);
     } else if (msg.type === "savePrefs") {
       persistPrefs(msg);
       syncSidebar();
     }
   });
+
+  const closeTermDisp =
+    typeof vscode.window.onDidCloseTerminal === "function"
+      ? vscode.window.onDidCloseTerminal((closed) => {
+          for (const [addr, term] of attachedTerminals.entries()) {
+            if (term === closed) {
+              attachedTerminals.delete(addr);
+            }
+          }
+        })
+      : { dispose() {} };
 
   const sidebarCmdDisp = vscode.commands.registerCommand(CMD_SIDEBAR, async () => {
     await openSidebarDashboard();
@@ -468,10 +648,10 @@ function start({ vscode, sbh, renderSidebarHtml = defaultRenderSidebarHtml }) {
     if (sidebarOpen) {
       sidebar.close().catch(() => {});
     }
+    closeTermDisp.dispose();
     sidebarMsgDisp.dispose();
     sidebarCmdDisp.dispose();
     alertItem.dispose();
-    activeItem.dispose();
     baseItem.dispose();
   });
 

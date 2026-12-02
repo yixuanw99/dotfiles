@@ -1,18 +1,21 @@
 (function () {
   const vscode = acquireVsCodeApi();
-  let items = window.__HC_INITIAL_ITEMS__ || [];
+  const initialState = window.__HC_INITIAL_STATE__ || {};
+  let items = initialState.items || [];
+  let finishedItems = initialState.finishedItems || [];
   const screens = {};
   const expandedScreen = {};
   let scrollBottomAddr = null;
   let dragAddr = null;
   let isDragging = false;
-  let pendingItems = null;
+  let pendingState = null;
   const collapsed = {
     focus: false,
     attention: false,
     working: false,
     recent: false,
     older: true,
+    finished: true,
   };
 
   function esc(s) {
@@ -73,6 +76,15 @@
       (t.focused ? "★" : "☆") +
       "</button>";
 
+    const readBtn =
+      '<button class="read-btn' +
+      (isOpen ? " open" : "") +
+      '" data-action="readInline" data-addr="' +
+      esc(t.address) +
+      '" title="Preview screen">' +
+      (isOpen ? "Hide" : "Read") +
+      "</button>";
+
     return (
       '<div class="card ' +
       cls +
@@ -81,13 +93,13 @@
       '" data-sec="' +
       secKey +
       '">' +
-      '<div class="card-drag" draggable="true" data-toggle-addr="' +
+      '<div class="card-drag" draggable="true" data-attach-addr="' +
       esc(t.address) +
       '" data-drag-addr="' +
       esc(t.address) +
       '" data-sec="' +
       secKey +
-      '">' +
+      '" title="Click to attach">' +
       '<div class="card-top">' +
       '<span class="card-name"><span class="grip">⋮⋮</span>' +
       iconHtmlFor(t) +
@@ -98,9 +110,7 @@
       "</span></span>" +
       '<span class="card-btns">' +
       pinBtn +
-      '<button data-action="attach" data-addr="' +
-      esc(t.address) +
-      '">Attach</button>' +
+      readBtn +
       "</span>" +
       "</div>" +
       '<div class="meta">' +
@@ -134,12 +144,21 @@
       (t.focused ? "★" : "☆") +
       "</button>";
 
+    const readBtn =
+      '<button class="read-btn' +
+      (isOpen ? " open" : "") +
+      '" data-action="readInline" data-addr="' +
+      esc(t.address) +
+      '" title="Preview screen">' +
+      (isOpen ? "Hide" : "Read") +
+      "</button>";
+
     return (
-      '<div class="standby-row" draggable="true" data-toggle-addr="' +
+      '<div class="standby-row" draggable="true" data-attach-addr="' +
       esc(t.address) +
       '" data-drag-addr="' +
       esc(t.address) +
-      '" data-sec="older">' +
+      '" data-sec="older" title="Click to attach">' +
       '<span class="standby-left" title="' +
       esc(t.msg || t.folder) +
       '"><span class="grip">⋮⋮</span>' +
@@ -154,9 +173,56 @@
       esc(t.age) +
       "</span>" +
       pinBtn +
-      '<button data-action="attach" data-addr="' +
+      readBtn +
+      "</span>" +
+      "</div>" +
+      screenHtml
+    );
+  }
+
+  function renderFinishedRow(t) {
+    const isOpen = !!expandedScreen[t.address];
+    const screenHtml = isOpen
+      ? '<pre class="screen" data-addr="' +
+        esc(t.address) +
+        '">' +
+        esc(screens[t.address] || "Loading...") +
+        "</pre>"
+      : "";
+    const readBtn =
+      '<button class="read-btn' +
+      (isOpen ? " open" : "") +
+      '" data-action="readInline" data-addr="' +
       esc(t.address) +
-      '">Attach</button>' +
+      '" title="Preview last screen">' +
+      (isOpen ? "Hide" : "Read") +
+      "</button>";
+    const exitCls = t.exitCode !== null && t.exitCode !== 0 ? "exit-tag err" : "exit-tag";
+    const exitLabel =
+      t.exitCode !== null
+        ? "exit " + t.exitCode
+        : t.reason || "exited";
+
+    return (
+      '<div class="finished-row" data-reopen-addr="' +
+      esc(t.address) +
+      '" title="Click to reopen or resume">' +
+      '<span class="standby-left" title="' +
+      esc(t.folder || t.address) +
+      '">' +
+      esc(t.name) +
+      ' <span class="card-addr">(' +
+      esc(t.folder || t.address) +
+      ")</span></span>" +
+      '<span class="standby-right">' +
+      '<span class="' +
+      exitCls +
+      '">' +
+      esc(exitLabel) +
+      " · " +
+      esc(t.age) +
+      "</span>" +
+      readBtn +
       "</span>" +
       "</div>" +
       screenHtml
@@ -239,28 +305,30 @@
     summary.textContent = "HC WORKBENCH (" + items.length + ")";
     standbyBtn.textContent = collapsed.older ? "Show Older" : "Hide Older";
 
-    if (!items.length) {
-      root.innerHTML = '<div class="empty">No live terminals.</div>';
-      return;
-    }
-
     let html = "";
-    html += renderSection(
-      "focus",
-      "★ FOCUS",
-      focus,
-      renderCard,
-      '<div class="focus-drop" data-sec-drop="focus">拖曳任一 session 到這裡釘選（或按 ☆）</div>'
-    );
-    if (attention.length > 0) {
-      html += renderSection("attention", "⚠ NEEDS ATTENTION", attention, renderCard);
+    if (!items.length) {
+      html += '<div class="empty">No live terminals.</div>';
+    } else {
+      html += renderSection(
+        "focus",
+        "★ FOCUS",
+        focus,
+        renderCard,
+        '<div class="focus-drop" data-sec-drop="focus">拖曳任一 session 到這裡釘選（或按 ☆）</div>'
+      );
+      if (attention.length > 0) {
+        html += renderSection("attention", "⚠ NEEDS ATTENTION", attention, renderCard);
+      }
+      if (working.length > 0) {
+        html += renderSection("working", "⟳ WORKING", working, renderCard);
+      }
+      html += renderSection("recent", "✓ RECENT DONE (24h)", recent, renderCard);
+      if (older.length > 0) {
+        html += renderSection("older", "OLDER STANDBY (>24h)", older, renderStandbyRow);
+      }
     }
-    if (working.length > 0) {
-      html += renderSection("working", "⟳ WORKING", working, renderCard);
-    }
-    html += renderSection("recent", "✓ RECENT DONE (24h)", recent, renderCard);
-    if (older.length > 0) {
-      html += renderSection("older", "OLDER STANDBY (>24h)", older, renderStandbyRow);
+    if (finishedItems.length > 0) {
+      html += renderSection("finished", "FINISHED", finishedItems, renderFinishedRow);
     }
     root.innerHTML = html;
 
@@ -437,9 +505,10 @@
     for (let i = 0; i < draggingEls.length; i++) {
       draggingEls[i].classList.remove("dragging");
     }
-    if (pendingItems) {
-      items = pendingItems;
-      pendingItems = null;
+    if (pendingState) {
+      items = pendingState.items || [];
+      finishedItems = pendingState.finishedItems || [];
+      pendingState = null;
       renderAll();
     }
   });
@@ -456,8 +525,16 @@
     if (btn) {
       const action = btn.getAttribute("data-action");
       const addr = btn.getAttribute("data-addr");
-      if (action === "attach") {
-        vscode.postMessage({ type: "attach", address: addr });
+      if (action === "readInline") {
+        if (expandedScreen[addr]) {
+          expandedScreen[addr] = false;
+          renderAll();
+        } else {
+          expandedScreen[addr] = true;
+          screens[addr] = "Loading...";
+          renderAll();
+          vscode.postMessage({ type: "readInline", address: addr });
+        }
       } else if (action === "togglePin") {
         let nextFocus = currentFocus();
         if (nextFocus.indexOf(addr) !== -1) {
@@ -475,17 +552,19 @@
     if (ev.target.closest("pre.screen")) {
       return;
     }
-    const row = ev.target.closest("[data-toggle-addr]");
+    const reopenRow = ev.target.closest("[data-reopen-addr]");
+    if (reopenRow) {
+      const fAddr = reopenRow.getAttribute("data-reopen-addr");
+      if (fAddr) {
+        vscode.postMessage({ type: "reopenFinished", address: fAddr });
+      }
+      return;
+    }
+    const row = ev.target.closest("[data-attach-addr]");
     if (!row) return;
-    const addr = row.getAttribute("data-toggle-addr");
-    if (expandedScreen[addr]) {
-      expandedScreen[addr] = false;
-      renderAll();
-    } else {
-      expandedScreen[addr] = true;
-      screens[addr] = "Loading...";
-      renderAll();
-      vscode.postMessage({ type: "readInline", address: addr });
+    const addr = row.getAttribute("data-attach-addr");
+    if (addr) {
+      vscode.postMessage({ type: "attach", address: addr });
     }
   });
 
@@ -496,9 +575,13 @@
       refreshBtn.textContent = "↻";
       refreshBtn.disabled = false;
       if (isDragging) {
-        pendingItems = m.items || [];
+        pendingState = {
+          items: m.items || [],
+          finishedItems: m.finishedItems || [],
+        };
       } else {
         items = m.items || [];
+        finishedItems = m.finishedItems || [];
         renderAll();
       }
     } else if (m.type === "screen") {

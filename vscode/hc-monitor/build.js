@@ -83,8 +83,8 @@ ${indexSrc}
   const CSS_SRC = ${JSON.stringify(cssSrc)};
   const CLIENT_JS_SRC = ${JSON.stringify(clientJsSrc)};
 
-  function renderSidebarHtml(nonce, initialItems) {
-    const safeInitial = JSON.stringify(initialItems || [])
+  function renderSidebarHtml(nonce, initialState) {
+    const safeInitial = JSON.stringify(initialState || { items: [], finishedItems: [] })
       .replace(/</g, "\\\\u003c")
       .replace(/>/g, "\\\\u003e")
       .replace(/&/g, "\\\\u0026")
@@ -93,7 +93,7 @@ ${indexSrc}
     return HTML_TPL
       .replaceAll("{{NONCE}}", nonce)
       .replace("{{CSS}}", CSS_SRC)
-      .replace("{{INITIAL_ITEMS}}", safeInitial)
+      .replace("{{INITIAL_STATE}}", safeInitial)
       .replace("{{CLIENT_JS}}", CLIENT_JS_SRC);
   }
 
