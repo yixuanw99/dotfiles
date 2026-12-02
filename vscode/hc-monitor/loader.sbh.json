@@ -1,0 +1,11 @@
+[
+  {
+    "text": "$(symbol-structure) hc status",
+    "tooltip": "",
+    "command": "cmd.u18r0cwu8g",
+    "script": "const path = require(\"path\");\nconst os = require(\"os\");\nconst Module = require(\"module\");\nconst vscode = require(\"vscode\");\n\nconst dir = path.join(os.homedir(), \"repos\", \"dotfiles\", \"vscode\", \"hc-monitor\");\nfor (const key of Object.keys(Module._cache || {})) {\n  if (key.startsWith(dir + path.sep)) {\n    delete Module._cache[key];\n  }\n}\nrequire(path.join(dir, \"index.js\")).start({\n  vscode,\n  sbh: statusBarHelper.v1,\n});\n",
+    "enableOnInit": true,
+    "hidden": true,
+    "tags": []
+  }
+]
