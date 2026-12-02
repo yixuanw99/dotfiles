@@ -27,6 +27,7 @@ const {
   detectResumeCommands,
 } = require("./utils");
 const { buildTooltip } = require("./tooltip");
+const { createAttachPty } = require("./attach-pty");
 
 function defaultRenderSidebarHtml(nonce, initialState) {
   const tpl = fs.readFileSync(path.join(__dirname, "sidebar.html"), "utf8");
@@ -277,10 +278,11 @@ function start({ vscode, sbh, renderSidebarHtml = defaultRenderSidebarHtml }) {
     }
     const t = terminals.get(addr);
     const label = t ? `${displayName(t)} (${addr})` : addr;
+    // Use a Pseudoterminal (`pty`) instead of `shellPath` so ms-python.vscode-python-envs
+    // skips terminal auto-activation (`conda activate base`) when attaching to `hc`.
     const term = vscode.window.createTerminal({
       name: `hc: ${label}`,
-      shellPath: hcBin,
-      shellArgs: ["attach", addr],
+      pty: createAttachPty(vscode, hcBin, addr),
     });
     attachedTerminals.set(addr, term);
     term.show(false);

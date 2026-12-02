@@ -47,6 +47,7 @@ fs.writeFileSync(
 // Build standalone single-script bundle (no external dotfiles repo needed)
 const utilsSrc = fs.readFileSync(path.join(ROOT, "utils.js"), "utf8");
 const tooltipSrc = fs.readFileSync(path.join(ROOT, "tooltip.js"), "utf8");
+const attachPtySrc = fs.readFileSync(path.join(ROOT, "attach-pty.js"), "utf8");
 const indexSrc = fs.readFileSync(path.join(ROOT, "index.js"), "utf8");
 const htmlTpl = fs.readFileSync(path.join(ROOT, "sidebar.html"), "utf8");
 const cssSrc = fs.readFileSync(path.join(ROOT, "sidebar.css"), "utf8");
@@ -62,6 +63,9 @@ ${utilsSrc}
     },
     "./tooltip": function (module, exports, require) {
 ${tooltipSrc}
+    },
+    "./attach-pty": function (module, exports, require) {
+${attachPtySrc}
     },
     "./index": function (module, exports, require) {
 ${indexSrc}
