@@ -113,7 +113,27 @@ button.accent {
 .standby-row:hover .grip { opacity: 0.85; }
 .ico { font-weight: 700; margin-right: 2px; }
 .ico.done { color: #7ee2b8; }
-.ico.working { color: #7cc4ff; }
+.ico.working {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border: 1.7px solid rgba(124, 196, 255, 0.25);
+  border-top-color: #7cc4ff;
+  border-radius: 50%;
+  vertical-align: -1px;
+  margin-right: 4px;
+  animation: hc-spin 0.85s linear infinite;
+}
+.ico.working.sec-ico {
+  width: 9px;
+  height: 9px;
+  margin-right: 5px;
+  vertical-align: -1px;
+}
+@keyframes hc-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
 .ico.blocked { color: #cca700; }
 .ico.error { color: #f48771; }
 .ico.focus { color: #ffd166; }

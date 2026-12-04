@@ -351,14 +351,21 @@ function start({ vscode, sbh, renderSidebarHtml = defaultRenderSidebarHtml }) {
     }
   }
 
-  async function openSidebarDashboard() {
+  async function openSidebarDashboard({ focus = true } = {}) {
     const nonce = Math.random().toString(36).slice(2);
     await sidebar.open({
       html: renderSidebarHtml(nonce, buildInitialState()),
-      focus: true,
+      focus,
       onClose: (reason) => {
         if (reason !== "replaced") {
           sidebarOpen = false;
+          if (reason === "closed" && !stopped) {
+            setTimeout(() => {
+              if (!stopped && !sidebarOpen) {
+                openSidebarDashboard({ focus: false }).catch(() => {});
+              }
+            }, 50);
+          }
         }
       },
     });
@@ -659,6 +666,7 @@ function start({ vscode, sbh, renderSidebarHtml = defaultRenderSidebarHtml }) {
 
   tickTimer = setInterval(render, TICK_MS);
   startEventsStream();
+  openSidebarDashboard({ focus: false }).catch(() => {});
 }
 
 module.exports = { start, defaultRenderSidebarHtml };

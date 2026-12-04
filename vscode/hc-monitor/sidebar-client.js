@@ -29,7 +29,7 @@
   function iconHtmlFor(t) {
     if (t.state === "error") return '<span class="ico error">✕</span>';
     if (t.state === "blocked") return '<span class="ico blocked">⚠</span>';
-    if (t.state === "working") return '<span class="ico working">⟳</span>';
+    if (t.state === "working") return '<span class="ico working" aria-hidden="true"></span>';
     return '<span class="ico done">✓</span>';
   }
 
@@ -229,7 +229,7 @@
     );
   }
 
-  function renderSection(key, title, list, rowRenderer, emptyHtml) {
+  function renderSection(key, title, list, rowRenderer, emptyHtml, titlePrefixHtml) {
     const isClosed = !!collapsed[key];
     const arrow = isClosed ? "▸ " : "▾ ";
     let body = "";
@@ -252,6 +252,7 @@
       '">' +
       "<span>" +
       arrow +
+      (titlePrefixHtml || "") +
       esc(title) +
       "</span>" +
       '<span class="sec-cnt">' +
@@ -320,7 +321,14 @@
         html += renderSection("attention", "⚠ NEEDS ATTENTION", attention, renderCard);
       }
       if (working.length > 0) {
-        html += renderSection("working", "⟳ WORKING", working, renderCard);
+        html += renderSection(
+          "working",
+          "WORKING",
+          working,
+          renderCard,
+          null,
+          '<span class="ico working sec-ico" aria-hidden="true"></span>'
+        );
       }
       html += renderSection("recent", "✓ RECENT DONE (24h)", recent, renderCard);
       if (older.length > 0) {
